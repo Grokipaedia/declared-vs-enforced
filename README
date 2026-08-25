@@ -1,0 +1,94 @@
+# declared-vs-enforced
+
+A small static analyzer for one specific bug class: something declared as a
+safeguard — a policy list, a config flag, an enforcement method — that
+nothing else in the file actually checks or calls.
+
+Built after finding this pattern **twice** in one evening auditing
+[UltimateAgentVC](https://github.com/Grokipaedia/agentvc-policy-fix):
+
+1. `check_policies()` was defined, but never called anywhere. A declared
+   policy (`must_have_tests`) did nothing.
+2. `require_independent_grader` was declared and genuinely referenced —
+   but a `None`-comparison logic gap meant the check silently didn't fire
+   when no grader was specified at all.
+
+This tool reliably catches bug #1's *class*: declarations with zero
+references anywhere else in the file. Plain AST analysis, deterministic,
+no model involved.
+
+**It does not catch bug #2's class.** A key that's referenced but misused
+by faulty logic is a semantic/null-safety bug, not an absence-of-reference
+bug — that needs flow-sensitive analysis, a genuinely different tool. This
+one is scoped honestly to what reference-counting can actually promise.
+
+## A note on its own history
+
+The first version of this tool had 40 false positives on real code — it
+was flagging ordinary return-value dicts and even a git command argument
+list (`["checkout", "-b"]`) as if they were policy declarations, because
+its `CONFIG_NAME_HINTS` list was defined but never actually used to scope
+detection. That is, near-exactly, the same bug class this tool exists to
+catch, found in its own first draft. Fixed by scoping detection to
+assignments whose target name actually looks config-like (`config`, `cfg`,
+`policies`, `settings`...), which cut the false-positive count from 40 to 0
+on the same file while still catching the real findings below.
+
+## Run it
+
+```bash
+python3 declared_vs_enforced.py path/to/file.py
+python3 declared_vs_enforced.py path/to/file.py --json
+python3 declared_vs_enforced.py path/to/file.py --strict   # also flags generic
+                                                              # methods, not just
+                                                              # check_/validate_/
+                                                              # verify_-style names —
+                                                              # noisier, will flag
+                                                              # normal public API
+                                                              # methods too
+```
+
+## Verified results
+
+**Test 1 — honest reconstruction of the original bug** (not the real file,
+which was already patched before this tool existed; a minimal, clearly
+labeled repro of the same shape):
+
+```
+[orphaned_config_key] line 11: no_secrets
+[dead_method] line 13: ToyVC.check_policies
+2 finding(s).
+```
+
+Both real, both correct.
+
+**Test 2 — the real, current hardened script**, after fixing the
+false-positive flood:
+
+```
+[orphaned_config_key] line 112: created
+[orphaned_config_key] line 115: require_grade_before_merge
+2 finding(s).
+```
+
+`created` is a minor, low-stakes finding — an unused timestamp field.
+
+`require_grade_before_merge` is a **third, independently discovered
+instance of the same pattern** — declared `True` in config, sounding like
+an active safety control, never referenced anywhere else in the file.
+Manually verified: current `try_auto_merge` behavior happens to require a
+grade anyway, via a separate threshold check, so this specific flag isn't
+currently a live gap — but it's a dead, misleading declaration that
+implies a control exists where none does. Exactly the kind of thing that
+turns into a real gap the next time someone refactors the code near it
+without knowing the named flag was never wired up.
+
+## License
+
+MIT.
+
+## See also
+
+[agentvc-policy-fix](https://github.com/Grokipaedia/agentvc-policy-fix) — the
+case study this tool was built from. [IntentBound.com](https://intentbound.com) —
+Intent-Bound Authorization (IBA), patent-pending (UK IPO, GB2603013.0).
